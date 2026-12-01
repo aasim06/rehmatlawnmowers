@@ -5,6 +5,7 @@ import {
   Alert,
   Autocomplete,
   Box,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
@@ -12,6 +13,7 @@ import {
   DialogTitle,
   Divider,
   Drawer,
+  FormControlLabel,
   IconButton,
   InputAdornment,
   MenuItem,
@@ -37,6 +39,7 @@ import {
   FileTextOutlined,
   PlusOutlined,
   PrinterOutlined,
+  RollbackOutlined,
   SearchOutlined,
   ShoppingCartOutlined
 } from '@ant-design/icons';
@@ -48,7 +51,7 @@ import { useStoreInventory } from 'context/StoreInventoryContext';
 import usePermission from 'hooks/usePermission';
 import { getCardSurfaceSx, getSubSurfaceSx, getTableHeadCellSx, getToneColors } from 'utils/themeSurface';
 import { formatPKR } from 'utils/dashboardHelpers';
-import { formatFullDate, formatInvoiceNo } from 'utils/machineLedgerHelpers';
+import { formatFullDate, formatInvoiceNo, getNextSequentialNo } from 'utils/machineLedgerHelpers';
 import {
   SHOP_PAYMENT_METHODS,
   buildShopCustomerLedgers,
@@ -62,6 +65,7 @@ const tableHeadCellSx = getTableHeadCellSx();
 const getPaymentStatusColor = (status) => {
   if (status === 'Paid') return 'success';
   if (status === 'Partial') return 'warning';
+  if (status === 'Returned') return 'default';
   return 'error';
 };
 
@@ -83,13 +87,14 @@ export default function ShopInvoicesPage() {
     vendors = [],
     addShopSale,
     updateShopSale,
+    processShopSalesReturn,
     deleteShopSale,
     addShopCustomerPayment,
     issueStock
   } = useStoreInventory();
 
   // Filters & Pagination
-  const [statusTab, setStatusTab] = useState('all'); // 'all' | 'Paid' | 'Partial' | 'Unpaid'
+  const [statusTab, setStatusTab] = useState('all'); // 'all' | 'Paid' | 'Partial' | 'Unpaid' | 'Returned'
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPeriod, setFilterPeriod] = useState('all'); // 'all' | 'today' | 'week' | 'month'
   const [filterMethod, setFilterMethod] = useState('all');
@@ -100,12 +105,20 @@ export default function ShopInvoicesPage() {
   const [voucherOpen, setVoucherOpen] = useState(false);
   const [voucherInitData, setVoucherInitData] = useState(null);
 
-  // Create / Edit / Delete / Print States
+  // Create / Edit / Delete / Print / Return States
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editDrawerOpen, setEditDrawerOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [printInvoice, setPrintInvoice] = useState(null);
+  const [returnTarget, setReturnTarget] = useState(null);
+  const [returnQuantities, setReturnQuantities] = useState({});
+  const [issueCashRefund, setIssueCashRefund] = useState(true);
+  const [refundAmount, setRefundAmount] = useState('0');
+  const [refundAmtEdited, setRefundAmtEdited] = useState(false);
+  const [refundMethod, setRefundMethod] = useState('Cash');
+  const [returnReason, setReturnReason] = useState('');
+  const [savingReturn, setSavingReturn] = useState(false);
 
   // Create Invoice Form State
   const [formCustomerName, setFormCustomerName] = useState('Walk-in Customer');
@@ -153,7 +166,16 @@ export default function ShopInvoicesPage() {
         const paidAmount = alloc ? alloc.paidAmount : norm.paidAmount;
         const balanceAmount = alloc ? alloc.balanceAmount : Math.max(0, billTotal - paidAmount);
         const allocatedFromAccount = alloc ? alloc.allocatedFromAccount : 0;
-        const paymentStatus = billTotal > 0 && balanceAmount <= 0 ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid';
+        const isReturned =
+          billTotal <= 0 &&
+          (rawInv.paymentStatus === 'Returned' || Number(rawInv.returnedAmount) > 0 || (rawInv.returnedItems || []).length > 0);
+        const paymentStatus = isReturned
+          ? 'Returned'
+          : billTotal > 0 && balanceAmount <= 0
+            ? 'Paid'
+            : paidAmount > 0
+              ? 'Partial'
+              : 'Unpaid';
         const ts = norm.dateISO ? new Date(norm.dateISO).getTime() : 0;
 
         return {
@@ -163,12 +185,14 @@ export default function ShopInvoicesPage() {
           paidAmount,
           balanceAmount,
           allocatedFromAccount,
+          returnedAmount: Number(rawInv.returnedAmount) || 0,
+          returnedItems: Array.isArray(rawInv.returnedItems) ? rawInv.returnedItems : [],
           paymentStatus,
           paymentMethod: rawInv.paymentMethod || 'Cash',
           sortTime: Number.isNaN(ts) ? 0 : ts,
           dateLabel: formatFullDate(norm.time, norm.dateISO),
           itemsSummary: norm.machineName,
-          itemsCount: norm.items.length || 1,
+          itemsCount: norm.items.length,
           raw: rawInv
         };
       })
@@ -291,7 +315,12 @@ export default function ShopInvoicesPage() {
     }
 
     const now = new Date();
-    const invNumber = `INV-${Math.floor(10000 + Math.random() * 90000)}`;
+    const invNumber = getNextSequentialNo({
+      records: shopSales,
+      fields: ['invoiceNo', 'saleNo', 'slipNo'],
+      prefix: 'RLM-',
+      padLength: 4
+    });
     const dateFormatted = now.toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' });
     const timeFormatted = now.toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit' });
     const paidAmt = formPaidAmount === '' ? (formPaymentMethod === 'Credit' ? 0 : formGrandTotal) : Math.max(0, parseFloat(formPaidAmount) || 0);
@@ -299,9 +328,10 @@ export default function ShopInvoicesPage() {
     const status = formGrandTotal > 0 && balanceAmt <= 0 ? 'Paid' : paidAmt > 0 ? 'Partial' : 'Unpaid';
 
     const payload = {
-      id: invNumber,
       invoiceNo: invNumber,
       saleNo: invNumber,
+      slipNo: invNumber,
+      seqNumber: parseInt(String(invNumber).replace(/\D/g, ''), 10) || 1,
       date: `${dateFormatted}, ${timeFormatted}`,
       time: `${dateFormatted}, ${timeFormatted}`,
       dateISO: now.toISOString(),
@@ -446,7 +476,93 @@ export default function ShopInvoicesPage() {
     setDeleteTarget(null);
   };
 
+  // Sales Return Handlers
+  const handleOpenReturnModal = (inv) => {
+    const invItems = inv.items || [];
+    const initQty = {};
+    invItems.forEach((it, idx) => {
+      initQty[idx] = invItems.length === 1 && (parseInt(it.qty, 10) || 1) === 1 ? 1 : 0;
+    });
+    setReturnTarget(inv);
+    setReturnQuantities(initQty);
+    setIssueCashRefund(inv.paidAmount > 0);
+    setRefundAmtEdited(false);
+    setRefundAmount('0');
+    setRefundMethod(inv.paymentMethod && inv.paymentMethod !== 'Credit' ? inv.paymentMethod : 'Cash');
+    setReturnReason('');
+    setSavingReturn(false);
+  };
+
+  const returnSummary = useMemo(() => {
+    if (!returnTarget) {
+      return { selectedCount: 0, returnTotal: 0, nextBillTotal: 0, nextDue: 0, suggestedRefund: 0 };
+    }
+    const rows = returnTarget.items || [];
+    let selectedCount = 0;
+    let returnTotal = 0;
+    rows.forEach((it, idx) => {
+      const maxQ = Math.max(0, parseInt(it.qty, 10) || 0);
+      const q = Math.min(maxQ, Math.max(0, parseInt(returnQuantities[idx], 10) || 0));
+      selectedCount += q;
+      returnTotal += q * (parseFloat(it.unitPrice) || 0);
+    });
+    const nextBillTotal = Math.max(0, (returnTarget.billTotal || 0) - returnTotal);
+    const overpaid = Math.max(0, (returnTarget.paidAmount || 0) - nextBillTotal);
+    const refundVal = issueCashRefund
+      ? refundAmtEdited
+        ? Math.max(0, parseFloat(refundAmount) || 0)
+        : overpaid
+      : 0;
+    const nextPaid = Math.max(0, (returnTarget.paidAmount || 0) - refundVal);
+    const nextDue = Math.max(0, nextBillTotal - nextPaid);
+    return {
+      selectedCount,
+      returnTotal,
+      nextBillTotal,
+      nextDue,
+      suggestedRefund: overpaid,
+      effectiveRefund: refundVal
+    };
+  }, [returnTarget, returnQuantities, issueCashRefund, refundAmtEdited, refundAmount]);
+
+  const handleConfirmSalesReturn = async () => {
+    if (!returnTarget || savingReturn || returnSummary.selectedCount <= 0) return;
+    if (typeof processShopSalesReturn !== 'function') {
+      showToast('Return handler unavailable in current view.', 'error');
+      return;
+    }
+
+    const linesToReturn = (returnTarget.items || [])
+      .map((it, idx) => ({
+        itemId: it.id,
+        name: it.name,
+        qty: Math.min(Math.max(0, parseInt(it.qty, 10) || 0), Math.max(0, parseInt(returnQuantities[idx], 10) || 0)),
+        unitPrice: parseFloat(it.unitPrice) || 0
+      }))
+      .filter((r) => r.qty > 0);
+
+    setSavingReturn(true);
+    try {
+      await processShopSalesReturn({
+        saleId: returnTarget.id,
+        returnItems: linesToReturn,
+        issueCashRefund: issueCashRefund && returnSummary.effectiveRefund > 0,
+        refundAmount: returnSummary.effectiveRefund,
+        refundMethod,
+        reason: returnReason.trim()
+      });
+      showToast(`Returned ${returnSummary.selectedCount} unit(s) for ${returnTarget.docNo} & stock increased!`);
+      setReturnTarget(null);
+    } catch (err) {
+      console.error('Sales return error:', err);
+      showToast(err?.message || 'Unable to process sales return.', 'error');
+    } finally {
+      setSavingReturn(false);
+    }
+  };
+
   const primaryTone = getToneColors(theme, 'primary');
+  const warningTone = getToneColors(theme, 'warning');
   const errorTone = getToneColors(theme, 'error');
   const successTone = getToneColors(theme, 'success');
 
@@ -525,7 +641,8 @@ export default function ShopInvoicesPage() {
                 { key: 'all', label: `All Invoices (${normalizedInvoices.length})` },
                 { key: 'Paid', label: 'Paid' },
                 { key: 'Partial', label: 'Partial' },
-                { key: 'Unpaid', label: 'Unpaid / Credit' }
+                { key: 'Unpaid', label: 'Unpaid / Credit' },
+                { key: 'Returned', label: 'Returned' }
               ].map((tab) => {
                 const isActive = statusTab === tab.key;
                 return (
@@ -692,7 +809,8 @@ export default function ShopInvoicesPage() {
                         {inv.itemsSummary}
                       </Typography>
                       <Typography variant="caption" color="text.secondary">
-                        {inv.itemsCount} {inv.itemsCount === 1 ? 'item' : 'items'}
+                        {inv.itemsCount > 0 ? `${inv.itemsCount} ${inv.itemsCount === 1 ? 'item' : 'items'}` : 'Returned'}
+                        {inv.returnedAmount > 0 ? ` • Returned: ${formatPKR(inv.returnedAmount)}` : ''}
                       </Typography>
                     </TableCell>
 
@@ -739,6 +857,25 @@ export default function ShopInvoicesPage() {
                         >
                           {inv.balanceAmount > 0 ? 'Receive' : 'Settled'}
                         </AppButton>
+
+                        <Tooltip title={inv.paymentStatus === 'Returned' || inv.itemsCount === 0 ? 'Already Fully Returned' : 'Sales Return / Restore Stock'}>
+                          <span>
+                            <IconButton
+                              size="small"
+                              disabled={inv.paymentStatus === 'Returned' || inv.itemsCount === 0}
+                              onClick={() => handleOpenReturnModal(inv)}
+                              sx={{
+                                border: '1px solid',
+                                borderColor: 'divider',
+                                borderRadius: 1.5,
+                                color: 'text.secondary',
+                                '&:hover': { bgcolor: warningTone.bg, color: warningTone.main, borderColor: warningTone.border }
+                              }}
+                            >
+                              <RollbackOutlined style={{ fontSize: 13 }} />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
 
                         <Tooltip title="Print Invoice">
                           <IconButton
@@ -1204,11 +1341,204 @@ export default function ShopInvoicesPage() {
             totalAmount: printInvoice.billTotal ?? printInvoice.lineTotal,
             paidAmount: printInvoice.paidAmount,
             balanceAmount: printInvoice.balanceAmount ?? Math.max(0, (printInvoice.lineTotal || 0) - (printInvoice.paidAmount || 0)),
-            notes: `Payment Method: ${printInvoice.paymentMethod || 'Cash'}${printInvoice.notes ? ` • ${printInvoice.notes}` : ''}`
+            notes: `Payment Method: ${printInvoice.paymentMethod || 'Cash'}${printInvoice.returnedAmount > 0 ? ` • Returned: ${formatPKR(printInvoice.returnedAmount)}` : ''}${printInvoice.notes ? ` • ${printInvoice.notes}` : ''}`
           }}
           receiverSignatureLabel="Customer Signature"
         />
       )}
+
+      {/* Sales Return & Stock Restore Dialog */}
+      <Dialog open={Boolean(returnTarget)} onClose={() => !savingReturn && setReturnTarget(null)} maxWidth="sm" fullWidth>
+        <DialogTitle
+          sx={{
+            fontWeight: 700,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            borderBottom: '1px solid',
+            borderColor: 'divider'
+          }}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <RollbackOutlined style={{ color: warningTone.main }} /> Sales Return &mdash; {returnTarget?.docNo}
+          </Box>
+          <IconButton size="small" onClick={() => !savingReturn && setReturnTarget(null)}>
+            <CloseOutlined />
+          </IconButton>
+        </DialogTitle>
+
+        {returnTarget && (
+          <DialogContent dividers sx={{ p: 3 }}>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <Box sx={getSubSurfaceSx(theme, { p: 1.75, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 })}>
+                <Box>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    Customer Account
+                  </Typography>
+                  <Typography variant="subtitle1" fontWeight={700}>
+                    {returnTarget.customerName}
+                  </Typography>
+                </Box>
+                <Box sx={{ textAlign: 'right' }}>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    Bill: {formatPKR(returnTarget.billTotal)} &bull; Paid: {formatPKR(returnTarget.paidAmount)}
+                  </Typography>
+                  <Typography variant="caption" fontWeight={700} color={returnTarget.balanceAmount > 0 ? 'error.main' : 'success.main'}>
+                    {returnTarget.balanceAmount > 0 ? `Due: ${formatPKR(returnTarget.balanceAmount)}` : 'Settled'}
+                  </Typography>
+                </Box>
+              </Box>
+
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Select Returned Units (Stock will increase automatically)
+                </Typography>
+                <AppButton
+                  intent="secondary"
+                  size="small"
+                  onClick={() => {
+                    const allMap = {};
+                    (returnTarget.items || []).forEach((it, idx) => {
+                      allMap[idx] = Math.max(0, parseInt(it.qty, 10) || 0);
+                    });
+                    setReturnQuantities(allMap);
+                    setRefundAmtEdited(false);
+                  }}
+                >
+                  Return All
+                </AppButton>
+              </Box>
+
+              <TableContainer sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow sx={{ bgcolor: getSubSurfaceSx(theme).bgcolor }}>
+                      <TableCell sx={tableHeadCellSx}>Product</TableCell>
+                      <TableCell align="center" sx={tableHeadCellSx}>
+                        Sold Qty
+                      </TableCell>
+                      <TableCell align="right" sx={tableHeadCellSx}>
+                        Rate
+                      </TableCell>
+                      <TableCell align="center" sx={tableHeadCellSx}>
+                        Return Qty
+                      </TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {(returnTarget.items || []).map((it, idx) => {
+                      const maxQ = Math.max(0, parseInt(it.qty, 10) || 0);
+                      return (
+                        <TableRow key={it.id || idx}>
+                          <TableCell sx={{ fontWeight: 600 }}>{it.name}</TableCell>
+                          <TableCell align="center">{maxQ}</TableCell>
+                          <TableCell align="right">{formatPKR(it.unitPrice)}</TableCell>
+                          <TableCell align="center" sx={{ width: 110 }}>
+                            <TextField
+                              size="small"
+                              type="number"
+                              inputProps={{ min: 0, max: maxQ }}
+                              value={returnQuantities[idx] ?? 0}
+                              onChange={(e) => {
+                                const val = Math.min(maxQ, Math.max(0, parseInt(e.target.value, 10) || 0));
+                                setReturnQuantities((prev) => ({ ...prev, [idx]: val }));
+                                setRefundAmtEdited(false);
+                              }}
+                            />
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+
+              {returnSummary.suggestedRefund > 0 && (
+                <Box sx={getSubSurfaceSx(theme, { p: 1.75, display: 'flex', flexDirection: 'column', gap: 1.5 })}>
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        checked={issueCashRefund}
+                        onChange={(e) => {
+                          setIssueCashRefund(e.target.checked);
+                          setRefundAmtEdited(false);
+                        }}
+                      />
+                    }
+                    label={
+                      <Typography variant="body2" fontWeight={700}>
+                        Refund Overpaid Amount to Customer ({formatPKR(returnSummary.suggestedRefund)})
+                      </Typography>
+                    }
+                    sx={{ m: 0 }}
+                  />
+
+                  {issueCashRefund && (
+                    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+                      <TextField
+                        size="small"
+                        type="number"
+                        label="Refund Amount (PKR)"
+                        inputProps={{ min: 0, max: returnTarget.paidAmount }}
+                        value={refundAmtEdited ? refundAmount : String(returnSummary.suggestedRefund)}
+                        onChange={(e) => {
+                          setRefundAmount(e.target.value);
+                          setRefundAmtEdited(true);
+                        }}
+                      />
+                      <TextField
+                        select
+                        size="small"
+                        label="Refund Method"
+                        value={refundMethod}
+                        onChange={(e) => setRefundMethod(e.target.value)}
+                      >
+                        {SHOP_PAYMENT_METHODS.filter((m) => m !== 'Credit').map((m) => (
+                          <MenuItem key={m} value={m}>
+                            {m}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                    </Box>
+                  )}
+                </Box>
+              )}
+
+              <TextField
+                size="small"
+                label="Return Reason / Notes (Optional)"
+                placeholder="e.g. Defective item, exchanged by customer..."
+                value={returnReason}
+                onChange={(e) => setReturnReason(e.target.value)}
+              />
+
+              <Box sx={getSubSurfaceSx(theme, { p: 1.75, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 })}>
+                <Typography variant="body2" fontWeight={600} color="text.secondary">
+                  Returning: {returnSummary.selectedCount} unit(s) ({formatPKR(returnSummary.returnTotal)})
+                </Typography>
+                <Typography variant="subtitle1" fontWeight={700} color="primary.main">
+                  New Total: {formatPKR(returnSummary.nextBillTotal)} &bull; New Due: {formatPKR(returnSummary.nextDue)}
+                </Typography>
+              </Box>
+            </Box>
+          </DialogContent>
+        )}
+
+        <DialogActions sx={{ px: 3, py: 2, bgcolor: getSubSurfaceSx(theme).bgcolor }}>
+          <AppButton intent="cancel" onClick={() => setReturnTarget(null)} disabled={savingReturn}>
+            Cancel
+          </AppButton>
+          <AppButton
+            intent="primary"
+            startIcon={<RollbackOutlined />}
+            onClick={handleConfirmSalesReturn}
+            loading={savingReturn}
+            disabled={returnSummary.selectedCount <= 0}
+          >
+            Confirm Return &amp; Restore Stock
+          </AppButton>
+        </DialogActions>
+      </Dialog>
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

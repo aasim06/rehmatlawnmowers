@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { db, CLOUD_SYNC_ENABLED, setDoc, deleteDoc, getDocs, syncWithTimeout } from 'api/firebase';
 import { collection, doc } from 'firebase/firestore';
+import { getNextSequentialNo } from 'utils/machineLedgerHelpers';
 
 const STORAGE_KEYS = {
   vendors: 'rehmat_store_vendors_v2',
@@ -192,7 +193,14 @@ export function useVendorsModule() {
     const newPayment = {
       ...paymentData,
       id: paymentId,
-      voucherNo: paymentData.voucherNo || `VP-${Math.floor(10000 + Math.random() * 90000)}`,
+      voucherNo:
+        paymentData.voucherNo ||
+        getNextSequentialNo({
+          records: vendorPayments,
+          fields: ['voucherNo'],
+          prefix: 'VP-',
+          padLength: 2
+        }),
       amountPaid: parseFloat(paymentData.amountPaid) || 0,
       items: Array.isArray(paymentData.items) ? paymentData.items : [],
       time: paymentData.paymentDate || new Date().toLocaleString(),

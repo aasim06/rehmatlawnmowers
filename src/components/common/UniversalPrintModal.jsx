@@ -37,8 +37,8 @@ export default function UniversalPrintModal({
   badgeColor = 'success',
   // Company Header
   companyName = 'REHMAT LAWN MOWERS',
-  companyTagline = 'Factory Store & Workshop • Sales, Spares & Machine Services',
-  companyAddress = 'Workshop Counter • Ph: 0315-4630026',
+  companyTagline = 'Deals in Lawn Mowers, Cricket Ground Equipment, Golf Course Maintenance Equipment, Gardening & Horticulture Machinery, Agricultural Machinery',
+  companyAddress = '18-km Ferozepur Road, Suffiaabad Industrial Estate, Lahore, Pakistan • Ph: 0315-4630026',
   showCompanyHeader = true,
   // Party / Customer / Vendor
   partyLabel = 'Customer / Party Details',
@@ -221,7 +221,7 @@ export default function UniversalPrintModal({
                 alignItems: 'flex-start'
               }}
             >
-              <Box>
+              <Box sx={{ flex: 1, pr: 2 }}>
                 <Typography
                   variant="h3"
                   sx={{
@@ -234,15 +234,15 @@ export default function UniversalPrintModal({
                 >
                   {companyName}
                 </Typography>
-                <Typography variant="caption" sx={{ fontWeight: 700, color: '#334155', display: 'block', mt: 0.25 }}>
+                <Typography variant="caption" sx={{ fontWeight: 700, color: '#334155', display: 'block', mt: 0.35, lineHeight: 1.35 }}>
                   {companyTagline}
                 </Typography>
-                <Typography variant="caption" sx={{ color: '#64748b', display: 'block' }}>
+                <Typography variant="caption" sx={{ color: '#64748b', display: 'block', mt: 0.25 }}>
                   {companyAddress}
                 </Typography>
               </Box>
 
-              <Box sx={{ textAlign: 'right' }}>
+              <Box sx={{ textAlign: 'right', flexShrink: 0 }}>
                 <Typography
                   variant="subtitle1"
                   sx={{

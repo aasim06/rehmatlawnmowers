@@ -27,6 +27,7 @@ import { AppButton, FilterBar, PageHeader, UniversalPrintModal } from 'component
 import { ShopOrderSummaryPanel, ShopProductCard, ShopProductDrawer } from 'components/shop';
 import { getCardSurfaceSx } from 'utils/themeSurface';
 import { formatPKR } from 'utils/dashboardHelpers';
+import { getNextSequentialNo } from 'utils/machineLedgerHelpers';
 import { buildShopCustomerLedgers, buildShopCustomerOptions, computePosTotals, resolveShopCategories } from 'utils/shopHelpers';
 
 const createEmptyProductForm = (defaultCategory = 'General') => ({
@@ -221,7 +222,13 @@ export default function ShopMartPage() {
 
     const buyerName = customerName.trim() || 'Walk-in Customer';
     const buyerPhone = customerPhone.trim();
-    const invNumber = `SLIP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const invNumber = getNextSequentialNo({
+      records: shopSales,
+      fields: ['invoiceNo', 'saleNo', 'slipNo'],
+      prefix: 'RLM-',
+      padLength: 4
+    });
+    const saleDocId = `SHP-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date();
     const dateFormatted = now.toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' });
     const timeFormatted = now.toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit' });
@@ -244,9 +251,11 @@ export default function ShopMartPage() {
     });
 
     const invoicePayload = {
-      id: invNumber,
+      id: saleDocId,
       invoiceNo: invNumber,
       saleNo: invNumber,
+      slipNo: invNumber,
+      seqNumber: parseInt(String(invNumber).replace(/\D/g, ''), 10) || 1,
       date: `${dateFormatted}, ${timeFormatted}`,
       time: `${dateFormatted}, ${timeFormatted}`,
       dateISO: now.toISOString(),

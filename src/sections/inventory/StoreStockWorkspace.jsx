@@ -27,6 +27,7 @@ import usePermission from 'hooks/usePermission';
 import { formatPKR } from 'utils/dashboardHelpers';
 import { getSubSurfaceSx } from 'utils/themeSurface';
 import { buildFactoryStoreLedgers, getStorePartyDirectorySuggestions } from 'utils/storeLedgerHelpers';
+import { getNextSequentialNo } from 'utils/machineLedgerHelpers';
 import {
   computeSessionInvoiceSummary,
   computeStockInLineMath,
@@ -310,7 +311,12 @@ export default function StoreStockWorkspace({ mode = 'in' }) {
     const itemsToPrint = recipientLogs.length > 0 ? recipientLogs : fallbackItem ? [fallbackItem] : [];
 
     setPrintData({
-      id: `#INV-${Math.floor(10000 + Math.random() * 90000)}`,
+      id: getNextSequentialNo({
+        records: usageLogs,
+        fields: ['biltyNo', 'invoiceNo'],
+        prefix: 'ISS-',
+        padLength: 2
+      }),
       type: 'Stock Out (Sales Invoice)',
       vendor: recipient,
       time: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,

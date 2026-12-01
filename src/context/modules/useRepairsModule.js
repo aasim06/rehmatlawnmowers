@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { db, setDoc, deleteDoc } from 'api/firebase';
 import { doc } from 'firebase/firestore';
+import { getNextSequentialNo } from 'utils/machineLedgerHelpers';
 
 const STORAGE_KEY = 'rehmat_store_machine_repairs_v1';
 const DELETED_STORAGE_KEY = 'rehmat_deleted_repair_ids';
@@ -58,7 +59,14 @@ export function useRepairsModule() {
 
   const addMachineRepair = async (repairData) => {
     const repairId = generateUUID();
-    const repairNo = repairData.repairNo || `REP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const repairNo =
+      repairData.repairNo ||
+      getNextSequentialNo({
+        records: machineRepairs,
+        fields: ['repairNo'],
+        prefix: 'REP-',
+        padLength: 2
+      });
     const partsCost = Math.max(0, parseFloat(repairData.partsCost) || 0);
     const laborCost = Math.max(0, parseFloat(repairData.laborCost) || 0);
     const discountAmount = Math.max(0, parseFloat(repairData.discountAmount) || 0);

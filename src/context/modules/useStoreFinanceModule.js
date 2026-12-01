@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { db, CLOUD_SYNC_ENABLED, setDoc, deleteDoc, getDocs, syncWithTimeout } from 'api/firebase';
 import { collection, doc } from 'firebase/firestore';
+import { getNextSequentialNo } from 'utils/machineLedgerHelpers';
 
 const STORAGE_KEYS = {
   customers: 'rehmat_store_customers_v1',
@@ -320,7 +321,14 @@ export function useStoreFinanceModule({ usageLogs = [], updateLog, vendorPayment
 
   const addStorePayment = async (paymentData) => {
     const paymentId = generateUUID();
-    const voucherNo = paymentData.voucherNo || `STR-${Math.floor(10000 + Math.random() * 90000)}`;
+    const voucherNo =
+      paymentData.voucherNo ||
+      getNextSequentialNo({
+        records: storePayments,
+        fields: ['voucherNo'],
+        prefix: 'STR-',
+        padLength: 2
+      });
     const now = new Date();
     const formattedTime = `${now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}, ${now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`;
     const entryType = paymentData.entryType || 'Receipt';

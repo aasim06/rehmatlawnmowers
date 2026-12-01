@@ -56,7 +56,7 @@ import PaymentVoucherDialog from 'components/machine/PaymentVoucherDialog';
 import { useStoreInventory } from 'context/StoreInventoryContext';
 import usePermission from 'hooks/usePermission';
 import { formatPKR } from 'utils/dashboardHelpers';
-import { formatFullDate, formatInvoiceNo, resolveRecordTimestamp } from 'utils/machineLedgerHelpers';
+import { formatFullDate, formatInvoiceNo, getNextSequentialNo, resolveRecordTimestamp } from 'utils/machineLedgerHelpers';
 import { buildFactoryStoreLedgers, formatStoreDocNo, getStorePartyDirectorySuggestions } from 'utils/storeLedgerHelpers';
 import { getSubSurfaceSx, getTableHeadCellSx, getToneColors } from 'utils/themeSurface';
 
@@ -456,7 +456,15 @@ export default function FactoryInvoicesPage() {
 
     setSavingNew(true);
     try {
-      const refCode = formRefNo.trim() || `${formDirection === 'out' ? 'ISS' : 'GRN'}-${Math.floor(10000 + Math.random() * 90000)}`;
+      const prefix = formDirection === 'out' ? 'ISS-' : 'GRN-';
+      const refCode =
+        formRefNo.trim() ||
+        getNextSequentialNo({
+          records: allFactoryBills,
+          fields: ['docNo'],
+          prefix,
+          padLength: 2
+        });
 
       if (formDirection === 'out') {
         for (const row of formItems) {

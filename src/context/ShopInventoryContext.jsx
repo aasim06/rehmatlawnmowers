@@ -5,6 +5,7 @@ import { defaultMasterItemNames } from 'data/factoryStoreData';
 import { db, CLOUD_SYNC_ENABLED, getDocs, setDoc, deleteDoc, syncWithTimeout } from 'api/firebase';
 import { collection, doc } from 'firebase/firestore';
 import { getTodayISO, isRecordInDateRange } from 'utils/ledgerHelpers';
+import { getNextSequentialNo } from 'utils/machineLedgerHelpers';
 
 const STORAGE_KEYS = {
   items: 'rehmat_shop_items_v2',
@@ -417,7 +418,14 @@ export function ShopInventoryProvider({ children }) {
     let itemId = itemIdOrObj;
     const qtyReceived = parseInt(qtyReceivedParam, 10) || 1;
     const supplierName = supplierNameParam || 'Vendor Shipment';
-    const refNo = refNoParam || `PO-${Math.floor(1000 + Math.random() * 9000)}`;
+    const refNo =
+      refNoParam ||
+      getNextSequentialNo({
+        records: usageLogs,
+        fields: ['biltyNo', 'refNo'],
+        prefix: 'PO-',
+        padLength: 2
+      });
     const unitPrice = parseFloat(unitPriceParam) || 0;
     let category = categoryParam || 'General';
     let imageUrl = imageUrlParam || '';
@@ -998,6 +1006,254 @@ export function ShopInventoryProvider({ children }) {
     return updatedRecord;
   };
 
+  /**
+   * Processes full or partial Sales Return for a Shop invoice:
+   * increases shop_items.totalStock, logs IN (Sales Return) in shop_usage_logs,
+   * updates remaining items/totals on shop_sales, and issues cash Payout if refunded.
+   */
+  const processShopSalesReturn = async ({
+    saleId,
+    returnItems = [],
+    issueCashRefund = false,
+    refundAmount = 0,
+    refundMethod = 'Cash',
+    reason = ''
+  }) => {
+    const stringId = String(saleId);
+    const existing = shopSales.find((s) => String(s.id) === stringId);
+    if (!existing) throw new Error('Invoice not found for return.');
+
+    const cleanReturns = (returnItems || [])
+      .map((r) => ({
+        itemId: r.itemId ?? r.id,
+        name: (r.name || r.machineName || 'Shop Item').trim(),
+        qty: Math.max(0, parseInt(r.qty, 10) || 0),
+        unitPrice: Math.max(0, parseFloat(r.unitPrice ?? r.rate) || 0)
+      }))
+      .filter((r) => r.qty > 0);
+
+    if (cleanReturns.length === 0) {
+      throw new Error('Please enter at least 1 unit to return.');
+    }
+
+    const now = new Date();
+    const nowISO = now.toISOString();
+    const timeStr = `Today, ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    const docLabel = existing.invoiceNo || existing.saleNo || existing.id;
+    const customerName = (existing.customerName || existing.customer || 'Walk-in Customer').trim() || 'Walk-in Customer';
+    const syncTasks = [];
+
+    // 1. Increase stock on each returned shop_item and append IN (Sales Return) usage log
+    const stockUpdates = new Map();
+    const newReturnLogs = [];
+
+    cleanReturns.forEach((ret) => {
+      const targetItem = items.find(
+        (it) =>
+          (ret.itemId && String(it.id) === String(ret.itemId)) ||
+          (ret.itemId && String(it.itemCode) === String(ret.itemId)) ||
+          (it.name || '').trim().toLowerCase() === ret.name.toLowerCase()
+      );
+      if (targetItem) {
+        const prevStock = stockUpdates.has(targetItem.id)
+          ? stockUpdates.get(targetItem.id).totalStock
+          : parseInt(targetItem.totalStock, 10) || 0;
+        const updatedStock = prevStock + ret.qty;
+        stockUpdates.set(targetItem.id, { ...targetItem, totalStock: updatedStock });
+      }
+
+      const unitPrice = ret.unitPrice || targetItem?.unitPrice || 0;
+      const logId = generateUUID();
+      newReturnLogs.push({
+        id: logId,
+        time: timeStr,
+        timestamp: nowISO,
+        type: 'IN (Sales Return)',
+        itemName: targetItem?.name || ret.name,
+        itemCode: targetItem?.itemCode || 'N/A',
+        category: targetItem?.category || 'General',
+        qtyUsed: ret.qty,
+        usedBy: customerName,
+        department: 'Sales Return',
+        issuedBy: 'Counter Return',
+        unitPrice,
+        lineTotal: ret.qty * unitPrice,
+        notes: `Return against ${docLabel}${reason ? ` • ${reason}` : ''}`
+      });
+    });
+
+    if (stockUpdates.size > 0) {
+      setItems((prev) => {
+        const updated = prev.map((it) => (stockUpdates.has(it.id) ? stockUpdates.get(it.id) : it));
+        persistJSON(STORAGE_KEYS.items, updated);
+        return updated;
+      });
+      stockUpdates.forEach((updatedItem) => {
+        syncTasks.push(
+          setDoc(doc(db, 'shop_items', String(updatedItem.id)), { totalStock: updatedItem.totalStock }, { merge: true }).catch(
+            (e) => console.warn('Firebase sales return stock sync warning:', e)
+          )
+        );
+      });
+    }
+
+    if (newReturnLogs.length > 0) {
+      setUsageLogs((prev) => {
+        const updated = [...newReturnLogs, ...prev];
+        persistJSON(STORAGE_KEYS.usageLogs, updated);
+        return updated;
+      });
+      newReturnLogs.forEach((log) => {
+        syncTasks.push(
+          setDoc(doc(db, 'shop_usage_logs', String(log.id)), log, { merge: true }).catch((e) =>
+            console.warn('Firebase sales return log sync warning:', e)
+          )
+        );
+      });
+    }
+
+    // 2. Recompute remaining items & financials on shop_sales
+    const retRemainingByKey = new Map();
+    cleanReturns.forEach((r) => {
+      const k = r.itemId ? `id:${r.itemId}` : `name:${r.name.toLowerCase()}`;
+      retRemainingByKey.set(k, (retRemainingByKey.get(k) || 0) + r.qty);
+    });
+
+    const sourceItems = Array.isArray(existing.items) ? existing.items : [];
+    const nextActiveItems = [];
+
+    sourceItems.forEach((it) => {
+      const idKey = it.id ? `id:${it.id}` : '';
+      const nameKey = `name:${(it.name || it.itemName || 'Shop Item').trim().toLowerCase()}`;
+      let toDeduct = (idKey && retRemainingByKey.get(idKey)) || 0;
+      let usedKey = idKey;
+      if (!toDeduct) {
+        toDeduct = retRemainingByKey.get(nameKey) || 0;
+        usedKey = nameKey;
+      }
+
+      const soldQty = Math.max(1, parseInt(it.qty, 10) || 1);
+      const rate = Math.max(0, parseFloat(it.unitPrice ?? it.price) || 0);
+      const actualReturn = Math.min(soldQty, toDeduct);
+      if (actualReturn > 0 && usedKey) {
+        retRemainingByKey.set(usedKey, Math.max(0, (retRemainingByKey.get(usedKey) || 0) - actualReturn));
+      }
+      const leftQty = soldQty - actualReturn;
+      if (leftQty > 0) {
+        nextActiveItems.push({
+          ...it,
+          qty: leftQty,
+          lineTotal: leftQty * rate
+        });
+      }
+    });
+
+    const prevSubTotal = Math.max(
+      0,
+      parseFloat(existing.subTotal ?? existing.totalAmount ?? existing.grandTotal) ||
+        sourceItems.reduce((s, it) => s + (parseFloat(it.lineTotal) || (parseInt(it.qty, 10) || 1) * (parseFloat(it.unitPrice) || 0)), 0)
+    );
+    const prevGrandTotal = Math.max(0, parseFloat(existing.totalAmount ?? existing.grandTotal ?? prevSubTotal) || 0);
+    const grossReturned = cleanReturns.reduce((s, r) => s + r.qty * r.unitPrice, 0);
+    const nextSubTotal = nextActiveItems.reduce((s, it) => s + (parseFloat(it.lineTotal) || 0), 0);
+    const nextGrandTotal =
+      nextActiveItems.length === 0 ? 0 : Math.max(0, prevGrandTotal - grossReturned);
+
+    const refundVal = issueCashRefund ? Math.max(0, parseFloat(refundAmount) || 0) : 0;
+    const prevPaid = Math.max(0, parseFloat(existing.paidAmount) || 0);
+    const nextPaid = Math.max(0, prevPaid - refundVal);
+    const nextBalance = Math.max(0, nextGrandTotal - nextPaid);
+    const nextStatus =
+      nextGrandTotal <= 0 ? 'Returned' : nextBalance <= 0 ? 'Paid' : nextPaid > 0 ? 'Partial' : 'Unpaid';
+
+    const prevReturnedList = Array.isArray(existing.returnedItems) ? existing.returnedItems : [];
+    const appendedReturned = [
+      ...prevReturnedList,
+      ...cleanReturns.map((r) => ({
+        id: r.itemId || generateUUID(),
+        name: r.name,
+        qty: r.qty,
+        unitPrice: r.unitPrice,
+        lineTotal: r.qty * r.unitPrice,
+        returnedAt: nowISO,
+        reason: reason || ''
+      }))
+    ];
+
+    const updatedSale = {
+      ...existing,
+      items: nextActiveItems,
+      returnedItems: appendedReturned,
+      returnedAmount: (parseFloat(existing.returnedAmount) || 0) + grossReturned,
+      subTotal: nextSubTotal,
+      totalAmount: nextGrandTotal,
+      paidAmount: nextPaid,
+      balanceAmount: nextBalance,
+      paymentStatus: nextStatus,
+      updatedAt: nowISO
+    };
+
+    addTrackedId(PENDING_KEYS.sales, stringId);
+    setShopSales((prev) => {
+      const updated = prev.map((s) => (String(s.id) === stringId ? updatedSale : s));
+      persistJSON(STORAGE_KEYS.sales, updated);
+      return updated;
+    });
+    syncTasks.push(
+      setDoc(doc(db, 'shop_sales', stringId), updatedSale, { merge: true })
+        .then(() => removeTrackedId(PENDING_KEYS.sales, stringId))
+        .catch((err) => console.warn('Firebase processShopSalesReturn sale sync warning:', err))
+    );
+
+    // 3. Record Cash Payout / Refund voucher in shop_customer_payments if refunded
+    let refundVoucher = null;
+    if (refundVal > 0) {
+      const payId = generateUUID();
+      const voucherNo = getNextSequentialNo({
+        records: shopCustomerPayments,
+        fields: ['voucherNo'],
+        prefix: 'SHP-PAY-',
+        padLength: 2
+      });
+      const formattedTime = `${now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}, ${now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`;
+
+      refundVoucher = {
+        id: payId,
+        voucherNo,
+        entryType: 'Payout',
+        referenceType: 'Sale',
+        invoiceId: stringId,
+        repairId: '',
+        referenceLabel: docLabel,
+        customerName,
+        amountPaid: refundVal,
+        paymentMethod: refundMethod || 'Cash',
+        referenceNo: `RET-${docLabel}`,
+        notes: `Sales Return Cash Refund (${cleanReturns.map((r) => `${r.name} x${r.qty}`).join(', ')})${reason ? ` • ${reason}` : ''}`,
+        time: formattedTime,
+        date: formattedTime,
+        dateISO: nowISO,
+        createdAt: nowISO
+      };
+
+      removeTrackedId(DELETED_KEYS.payments, payId);
+      addTrackedId(PENDING_KEYS.payments, payId);
+      setShopCustomerPayments((prev) => {
+        const updated = [refundVoucher, ...prev];
+        persistJSON(STORAGE_KEYS.payments, updated);
+        return updated;
+      });
+      syncTasks.push(
+        setDoc(doc(db, 'shop_customer_payments', String(payId)), refundVoucher, { merge: true })
+          .then(() => removeTrackedId(PENDING_KEYS.payments, payId))
+          .catch((err) => console.warn('Firebase processShopSalesReturn voucher sync warning:', err))
+      );
+    }
+
+    await syncWithTimeout(Promise.allSettled(syncTasks));
+    return { updatedSale, refundVoucher, stockUpdatesCount: stockUpdates.size };
+  };
+
   const deleteShopSale = async (saleId) => {
     const stringId = String(saleId);
     addTrackedId(DELETED_KEYS.sales, stringId);
@@ -1035,7 +1291,14 @@ export function ShopInventoryProvider({ children }) {
   // ── Shop Customer Payment / Payout / Adjustment Vouchers ───────────────
   const addShopCustomerPayment = async (paymentData) => {
     const payId = paymentData.id || generateUUID();
-    const voucherNo = paymentData.voucherNo || `SHP-PAY-${Math.floor(10000 + Math.random() * 90000)}`;
+    const voucherNo =
+      paymentData.voucherNo ||
+      getNextSequentialNo({
+        records: shopCustomerPayments,
+        fields: ['voucherNo'],
+        prefix: 'SHP-PAY-',
+        padLength: 2
+      });
     const now = new Date();
     const formattedTime = `${now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}, ${now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`;
     const entryType = paymentData.entryType || 'Receipt';
@@ -1319,6 +1582,7 @@ export function ShopInventoryProvider({ children }) {
       addShopSale,
       updateShopSale,
       editShopSale: updateShopSale,
+      processShopSalesReturn,
       deleteShopSale,
       deleteMultipleShopSales,
       deleteMultipleMachineSales: deleteMultipleShopSales,

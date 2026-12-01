@@ -39,6 +39,7 @@ import CloseCircleOutlined from '@ant-design/icons/CloseCircleOutlined';
 import MainCard from 'components/MainCard';
 import { AppButton, ConfirmDialog } from 'components/common';
 import { useStoreInventory } from 'context/StoreInventoryContext';
+import { getNextSequentialNo } from 'utils/machineLedgerHelpers';
 
 export default function VendorLedgerPage() {
   const { vendors, usageLogs, vendorPayments, addVendorPayment, deleteVendorPayment, deleteVendor, deleteMultipleLogs } = useStoreInventory();
@@ -214,7 +215,15 @@ export default function VendorLedgerPage() {
       ...v,
       payments: vPaymentsList,
       biltyNo: biltyNos.join(', '),
-      voucherNo: biltyNos.length > 0 ? `Bill #${biltyNos.join(', #')}` : `VND-${Math.floor(1000 + Math.random() * 9000)}`
+      voucherNo:
+        biltyNos.length > 0
+          ? `Bill #${biltyNos.join(', #')}`
+          : getNextSequentialNo({
+              records: vendorPayments,
+              fields: ['voucherNo'],
+              prefix: 'VND-',
+              padLength: 2
+            })
     });
     setPrintModalOpen(true);
   };
@@ -838,7 +847,7 @@ export default function VendorLedgerPage() {
                     <div style={{ flex: '1', padding: '6px 10px', backgroundColor: 'rgba(249, 250, 251, 0.45)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', fontSize: '0.80rem' }}>
                         <span style={{ color: '#6b7280', fontWeight: 700 }}>PO / Voucher No:</span>
-                        <span style={{ fontWeight: 800, color: '#096dd9', fontSize: '0.88rem' }}>{printVendorData.voucherNo || `VND-${Math.floor(1000 + Math.random() * 9000)}`}</span>
+                        <span style={{ fontWeight: 800, color: '#096dd9', fontSize: '0.88rem' }}>{printVendorData.voucherNo || 'VND-01'}</span>
                       </div>
                       {printVendorData.biltyNo && (
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', fontSize: '0.80rem' }}>

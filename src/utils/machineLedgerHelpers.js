@@ -1,14 +1,63 @@
 import { isRecordInDateRange } from 'utils/ledgerHelpers';
 
 /**
+ * Generates clean 01, 02, 03... sequential slip / invoice / voucher numbers.
+ * Ignores legacy 4-5 digit random numbers (unless tagged with seqNumber)
+ * so new sequential numbering starts cleanly at 01 (or PREFIX-01).
+ */
+export function getNextSequentialNo({
+  records = [],
+  fields = ['invoiceNo', 'saleNo', 'slipNo', 'voucherNo', 'repairNo', 'biltyNo'],
+  prefix = '',
+  padLength = 2
+} = {}) {
+  let maxNum = 0;
+
+  (records || []).forEach((rec) => {
+    if (!rec) return;
+    let matchedPrefix = !prefix;
+    for (const field of fields) {
+      const raw = rec[field];
+      if (!raw) continue;
+      const str = String(raw).trim();
+      if (prefix) {
+        if (str.toUpperCase().startsWith(prefix.toUpperCase())) {
+          matchedPrefix = true;
+          const rest = str.slice(prefix.length).trim();
+          if (/^\d+$/.test(rest)) {
+            const val = parseInt(rest, 10);
+            if (val > 0 && (val < 1000 || Number.isInteger(rec.seqNumber)) && val > maxNum) {
+              maxNum = val;
+            }
+          }
+        }
+      } else if (/^\d+$/.test(str)) {
+        const val = parseInt(str, 10);
+        if (val > 0 && (val < 1000 || Number.isInteger(rec.seqNumber)) && val > maxNum) {
+          maxNum = val;
+        }
+      }
+    }
+    if (matchedPrefix && Number.isInteger(rec.seqNumber) && rec.seqNumber > maxNum) {
+      maxNum = rec.seqNumber;
+    }
+  });
+
+  return `${prefix}${String(maxNum + 1).padStart(padLength, '0')}`;
+}
+
+/**
  * Formats an invoice, job card, or voucher reference cleanly for display and printing.
  */
 export function formatInvoiceNo(inv) {
-  if (!inv) return 'MS-10001';
+  if (!inv) return '01';
   if (typeof inv === 'string') return inv;
   const num = inv.voucherNo || inv.invoiceNo || inv.slipNo || inv.saleNo || inv.sale_no || inv.repairNo || inv.repair_no || inv.id;
-  if (!num) return 'MS-10001';
+  if (!num) return '01';
   const str = String(num).trim();
+  if (/^\d{1,6}$/.test(str) || (/^[A-Z]+(?:-[A-Z]+)*-\d{1,6}$/i.test(str) && str.length <= 18)) {
+    return str;
+  }
   if (
     (str.startsWith('MS-') ||
       str.startsWith('PO-') ||
@@ -278,11 +327,24 @@ export function resolveSaleFinancials(sale, customerPayments = []) {
   const directPaid = Math.max(0, parseFloat(sale?.paidAmount) || 0);
 
   const linkedVouchers = (customerPayments || []).filter((p) => String(p.invoiceId || '') === String(sale?.id));
-  const linkedCredits = linkedVouchers.filter((p) => p.entryType !== 'Payout').reduce((sum, p) => sum + (parseFloat(p.amountPaid) || 0), 0);
+  const linkedCredits = linkedVouchers
+    .filter((p) => p.entryType !== 'Payout')
+    .reduce((sum, p) => sum + (parseFloat(p.amountPaid) || 0), 0);
+  const linkedPayouts = linkedVouchers
+    .filter((p) => p.entryType === 'Payout')
+    .reduce((sum, p) => sum + (parseFloat(p.amountPaid) || 0), 0);
+  const netLinkedPaid = Math.max(0, linkedCredits - linkedPayouts);
 
-  const paidAmount = Math.max(directPaid, linkedCredits);
+  const paidAmount = Math.max(directPaid, netLinkedPaid);
   const balanceAmount = Math.max(0, billTotal - paidAmount);
-  const paymentStatus = billTotal > 0 && paidAmount >= billTotal ? 'Paid' : paidAmount > 0 ? 'Partial' : sale?.paymentStatus || 'Unpaid';
+  const isReturned = billTotal <= 0 && (sale?.paymentStatus === 'Returned' || Number(sale?.returnedAmount) > 0);
+  const paymentStatus = isReturned
+    ? 'Returned'
+    : billTotal > 0 && paidAmount >= billTotal
+      ? 'Paid'
+      : paidAmount > 0
+        ? 'Partial'
+        : sale?.paymentStatus || 'Unpaid';
 
   return { billTotal, paidAmount, balanceAmount, paymentStatus, linkedVouchers, linkedCredits };
 }

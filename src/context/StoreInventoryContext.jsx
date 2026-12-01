@@ -2,7 +2,7 @@ import PropTypes from 'prop-types';
 import { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from 'context/AuthContext';
 import { initialCategories, defaultMasterItemNames, defaultStoreItems } from 'data/factoryStoreData';
-import { formatItemsSummaryLabel } from 'utils/machineLedgerHelpers';
+import { formatItemsSummaryLabel, getNextSequentialNo } from 'utils/machineLedgerHelpers';
 import { db, CLOUD_SYNC_ENABLED, getDocs, setDoc, deleteDoc } from 'api/firebase';
 import { collection, doc } from 'firebase/firestore';
 
@@ -938,7 +938,14 @@ export function StoreInventoryProvider({ children }) {
     let itemId = itemIdOrObj;
     let qtyReceived = qtyReceivedParam;
     let supplierName = supplierNameParam || 'Vendor Shipment';
-    let refNo = refNoParam || 'PO-' + Math.floor(1000 + Math.random() * 9000);
+    let refNo =
+      refNoParam ||
+      getNextSequentialNo({
+        records: usageLogs,
+        fields: ['biltyNo', 'refNo'],
+        prefix: 'PO-',
+        padLength: 2
+      });
     let unitPrice = unitPriceParam;
 
     if (typeof itemIdOrObj === 'object' && itemIdOrObj !== null) {
@@ -1529,7 +1536,14 @@ export function StoreInventoryProvider({ children }) {
   const addMachineSale = async (newSaleData) => {
     const now = new Date();
     const saleId = (newSaleData.id && newSaleData.id.includes('-') && newSaleData.id.length > 20) ? newSaleData.id : generateUUID();
-    const saleNo = `MS-${Math.floor(10000 + Math.random() * 90000)}`;
+    const saleNo =
+      newSaleData.saleNo ||
+      getNextSequentialNo({
+        records: machineSales,
+        fields: ['saleNo', 'invoiceNo'],
+        prefix: 'MS-',
+        padLength: 2
+      });
 
     const itemsList = (newSaleData.items && newSaleData.items.length > 0)
       ? newSaleData.items.map((i) => {
@@ -1871,7 +1885,14 @@ export function StoreInventoryProvider({ children }) {
 
   const addCustomerPayment = async (paymentData) => {
     const paymentId = generateUUID();
-    const voucherNo = paymentData.voucherNo || `PAY-${Math.floor(10000 + Math.random() * 90000)}`;
+    const voucherNo =
+      paymentData.voucherNo ||
+      getNextSequentialNo({
+        records: customerPayments,
+        fields: ['voucherNo'],
+        prefix: 'PAY-',
+        padLength: 2
+      });
     const now = new Date();
     const formattedTime = `${now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}, ${now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`;
     const entryType = paymentData.entryType || 'Receipt';

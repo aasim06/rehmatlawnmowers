@@ -126,21 +126,30 @@ export function normalizeShopSaleRecord(sale) {
   const paidVal = hasExplicitPaid ? Math.max(0, parseFloat(sale.paidAmount) || 0) : isCredit ? 0 : totalBill;
 
   const rawItems = Array.isArray(sale?.items) && sale.items.length > 0 ? sale.items : Array.isArray(sale?.cart) ? sale.cart : [];
-  const normalizedItems = rawItems.map((it) => {
-    const qty = Math.max(1, parseInt(it.qty, 10) || 1);
-    const rate = Math.max(0, parseFloat(it.unitPrice ?? it.price ?? 0) || 0);
-    const lineTotal = it.lineTotal !== undefined && !Number.isNaN(Number(it.lineTotal)) ? parseFloat(it.lineTotal) : qty * rate;
-    return {
-      ...it,
-      machineName: it.name || it.itemName || 'Shop Item',
-      name: it.name || it.itemName || 'Shop Item',
-      qty,
-      unitPrice: rate,
-      lineTotal
-    };
-  });
+  const isFullReturn =
+    rawItems.length === 0 && (sale?.paymentStatus === 'Returned' || Number(sale?.returnedAmount) > 0 || (sale?.returnedItems || []).length > 0);
 
-  const itemSummaryLabel = formatItemsSummaryLabel(normalizedItems, 'Counter Sale');
+  const normalizedItems = isFullReturn
+    ? []
+    : rawItems.map((it) => {
+        const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+        const rate = Math.max(0, parseFloat(it.unitPrice ?? it.price ?? 0) || 0);
+        const lineTotal = it.lineTotal !== undefined && !Number.isNaN(Number(it.lineTotal)) ? parseFloat(it.lineTotal) : qty * rate;
+        return {
+          ...it,
+          machineName: it.name || it.itemName || 'Shop Item',
+          name: it.name || it.itemName || 'Shop Item',
+          qty,
+          unitPrice: rate,
+          lineTotal
+        };
+      });
+
+  const returnedSummary =
+    Array.isArray(sale?.returnedItems) && sale.returnedItems.length > 0
+      ? `Returned: ${formatItemsSummaryLabel(sale.returnedItems, 'Items')}`
+      : 'Full Sales Return';
+  const itemSummaryLabel = isFullReturn ? returnedSummary : formatItemsSummaryLabel(normalizedItems, 'Counter Sale');
 
   return {
     ...sale,
