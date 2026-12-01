@@ -38,13 +38,21 @@ export function useAppUpdate() {
   }, []);
 
   const applyUpdate = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      window.location.reload();
+      return;
+    }
     setChecking(true);
     try {
-      // 1. Tell Service Worker to activate new version
-      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
+      // 1. Tell Service Worker to check & activate new version (never destroy offline SW if offline)
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((reg) => reg.update().catch(() => {})));
+        if (navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
+        }
       }
-      // 2. Clear old browser caches to ensure 100% fresh assets
+      // 2. Clear old browser caches to ensure 100% fresh assets before loading new build
       if ('caches' in window) {
         const keys = await caches.keys();
         await Promise.all(keys.map((k) => caches.delete(k)));

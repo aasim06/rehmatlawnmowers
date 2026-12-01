@@ -23,24 +23,27 @@ export const isChunkLoadError = (err) => {
 };
 
 export const reloadClearingCaches = async () => {
-  try {
-    if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((reg) => reg.unregister()));
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  if (isOnline) {
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((reg) => reg.update().catch(() => {})));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // ignore cache clear error
     }
-    if ('caches' in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    }
-  } catch {
-    // ignore cache clear error
   }
   window.location.reload();
 };
 
 /**
- * Branded Route Error Boundary with automatic 1-time cache purge & reload when a new deployment
- * invalidates stale dynamic chunk hashes.
+ * Branded Route Error Boundary with automatic 1-time cache purge & reload when online and a new deployment
+ * invalidates stale dynamic chunk hashes. Preserves Service Worker offline cache when offline.
  */
 export default function RouteErrorFallback() {
   const error = useRouteError();
@@ -48,7 +51,8 @@ export default function RouteErrorFallback() {
   const chunkError = useMemo(() => isChunkLoadError(error), [error]);
 
   useEffect(() => {
-    if (!chunkError) return;
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    if (!chunkError || !isOnline) return;
     try {
       const lastTry = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
       if (Date.now() - lastTry > 15000) {

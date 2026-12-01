@@ -492,8 +492,8 @@ export function AuthProvider({ children }) {
         (u.email || '').toLowerCase().split('@')[0] === cleanEmail
     );
 
-    // 4. If not found in local memory, check Firebase Cloud Database directly
-    if (!localMatch) {
+    // 4. If not found in local memory and online, check Firebase Cloud Database directly
+    if (!localMatch && CLOUD_SYNC_ENABLED && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       try {
         const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
         const qSnap = await getDocs(q);

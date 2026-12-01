@@ -1,12 +1,11 @@
-// Rehmat Lawn Mowers - Offline PWA & Network-First Navigation Service Worker
-const CACHE_NAME = 'rehmat-erp-cache-v3';
+// Rehmat Lawn Mowers - Full Offline PWA & Network-First Navigation Service Worker
+const CACHE_NAME = 'rehmat-erp-cache-v4';
 
-// Essential static shell assets to cache on install
+// Automatically populated with all built JS/CSS/fonts/images at build time by scripts/inject-sw-assets.mjs
 const PRECACHE_URLS = [
   '/',
   '/index.html',
-  '/favicon.svg',
-  '/version.json'
+  '/favicon.svg'
 ];
 
 // Never run service worker caching on localhost or development servers
@@ -30,11 +29,18 @@ if (isLocal) {
 self.addEventListener('install', (event) => {
   if (isLocal) return;
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_URLS).catch((err) => {
-        console.warn('[SW] Pre-caching partial warning:', err);
-      });
-    }).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.allSettled(
+          PRECACHE_URLS.map((assetUrl) =>
+            cache.add(new Request(assetUrl, { cache: 'reload' })).catch((err) => {
+              console.warn('[SW] Pre-cache skipped asset:', assetUrl, err);
+            })
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -86,11 +92,21 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. HTML Navigation requests: Network-First so new deployments never serve stale chunk hashes!
+  // 3. HTML Navigation requests: Network-First when online (2.5s timeout), instant offline cache fallback!
   if (req.mode === 'navigate') {
+    const fetchWithTimeout = (request, ms = 2500) =>
+      Promise.race([
+        fetch(request, { cache: 'no-store' }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('nav-timeout')), ms))
+      ]);
+
     event.respondWith(
-      fetch(req, { cache: 'no-store' })
-        .then((freshResponse) => {
+      (async () => {
+        try {
+          if (typeof self.navigator !== 'undefined' && self.navigator.onLine === false) {
+            throw new Error('offline');
+          }
+          const freshResponse = await fetchWithTimeout(req);
           if (freshResponse && freshResponse.status === 200) {
             const ct = freshResponse.headers.get('content-type') || '';
             if (ct.includes('text/html')) {
@@ -99,29 +115,41 @@ self.addEventListener('fetch', (event) => {
             }
           }
           return freshResponse;
-        })
-        .catch(() => caches.match('/index.html'))
+        } catch {
+          const cachedHtml =
+            (await caches.match('/index.html', { ignoreSearch: true })) ||
+            (await caches.match('/', { ignoreSearch: true })) ||
+            (await caches.match(req, { ignoreSearch: true }));
+          if (cachedHtml) return cachedHtml;
+          return new Response('Offline — please reconnect once to finish caching.', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain' }
+          });
+        }
+      })()
     );
     return;
   }
 
-  // 4. Static Assets (JS, CSS, Images, Fonts): Cache-First, never caching HTML error/fallback pages as JS/CSS
+  // 4. Static Assets (JS, CSS, Images, Fonts): Cache-First, never caching HTML fallback pages as JS/CSS
   event.respondWith(
-    caches.match(req).then((cachedResponse) => {
+    caches.match(req, { ignoreSearch: true }).then((cachedResponse) => {
       if (cachedResponse) {
         return cachedResponse;
       }
-      return fetch(req).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
-          const ct = networkResponse.headers.get('content-type') || '';
-          const isCodeAsset = url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.css');
-          if (!(isCodeAsset && ct.includes('text/html'))) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+      return fetch(req)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const ct = networkResponse.headers.get('content-type') || '';
+            const isCodeAsset = url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.css');
+            if (!(isCodeAsset && ct.includes('text/html'))) {
+              const clone = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+            }
           }
-        }
-        return networkResponse;
-      }).catch(() => caches.match(req));
+          return networkResponse;
+        })
+        .catch(() => caches.match(req, { ignoreSearch: true }));
     })
   );
 });
