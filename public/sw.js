@@ -1,5 +1,5 @@
-// Rehmat Lawn Mowers - Offline PWA & Instant Cache Service Worker
-const CACHE_NAME = 'rehmat-erp-cache-v2';
+// Rehmat Lawn Mowers - Offline PWA & Network-First Navigation Service Worker
+const CACHE_NAME = 'rehmat-erp-cache-v3';
 
 // Essential static shell assets to cache on install
 const PRECACHE_URLS = [
@@ -86,32 +86,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. HTML Navigation requests: Cache-First for instant 0.1s startup!
+  // 3. HTML Navigation requests: Network-First so new deployments never serve stale chunk hashes!
   if (req.mode === 'navigate') {
     event.respondWith(
-      caches.match('/index.html').then((cached) => {
-        if (cached) {
-          // Revalidate in background silently
-          fetch(req).then((freshResponse) => {
-            if (freshResponse && freshResponse.status === 200) {
-              caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', freshResponse));
-            }
-          }).catch(() => {});
-          return cached;
-        }
-        return fetch(req).then((freshResponse) => {
+      fetch(req, { cache: 'no-store' })
+        .then((freshResponse) => {
           if (freshResponse && freshResponse.status === 200) {
-            const clone = freshResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+            const ct = freshResponse.headers.get('content-type') || '';
+            if (ct.includes('text/html')) {
+              const clone = freshResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+            }
           }
           return freshResponse;
-        });
-      }).catch(() => caches.match('/index.html'))
+        })
+        .catch(() => caches.match('/index.html'))
     );
     return;
   }
 
-  // 4. Static Assets (JS, CSS, Images, Fonts): Cache-First with Network Fallback
+  // 4. Static Assets (JS, CSS, Images, Fonts): Cache-First, never caching HTML error/fallback pages as JS/CSS
   event.respondWith(
     caches.match(req).then((cachedResponse) => {
       if (cachedResponse) {
@@ -119,13 +113,15 @@ self.addEventListener('fetch', (event) => {
       }
       return fetch(req).then((networkResponse) => {
         if (networkResponse && networkResponse.status === 200) {
-          const clone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          const ct = networkResponse.headers.get('content-type') || '';
+          const isCodeAsset = url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.css');
+          if (!(isCodeAsset && ct.includes('text/html'))) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
         }
         return networkResponse;
-      }).catch(() => {
-        return caches.match(req);
-      });
+      }).catch(() => caches.match(req));
     })
   );
 });

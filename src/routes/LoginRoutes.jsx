@@ -1,6 +1,7 @@
 import { lazy } from 'react';
 import { Navigate } from 'react-router-dom';
 import Loadable from 'components/Loadable';
+import RouteErrorFallback from 'components/RouteErrorFallback';
 
 const LoginPage = Loadable(lazy(() => import('pages/auth/Login')));
 
@@ -8,6 +9,7 @@ const LoginPage = Loadable(lazy(() => import('pages/auth/Login')));
 
 const LoginRoutes = {
   path: '/',
+  errorElement: <RouteErrorFallback />,
   children: [
     {
       path: 'login',

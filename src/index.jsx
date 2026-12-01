@@ -14,6 +14,21 @@ import '@fontsource/public-sans/700.css';
 // project imports
 import App from './App';
 import { ConfigProvider } from 'contexts/ConfigContext';
+import { reloadClearingCaches } from 'components/RouteErrorFallback';
+
+// Auto-recover silently if a new deployment replaced hashed JS chunks while tab was open
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  try {
+    const lastTry = Number(sessionStorage.getItem('rehmat_chunk_reload_ts') || 0);
+    if (Date.now() - lastTry > 15000) {
+      sessionStorage.setItem('rehmat_chunk_reload_ts', String(Date.now()));
+      reloadClearingCaches();
+    }
+  } catch {
+    reloadClearingCaches();
+  }
+});
 
 const container = document.getElementById('root');
 const root = createRoot(container);

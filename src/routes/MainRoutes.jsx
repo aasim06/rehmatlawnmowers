@@ -39,6 +39,7 @@ import { Navigate } from 'react-router-dom';
 import DashboardLayout from 'layout/Dashboard';
 import ProtectedRoute from 'components/ProtectedRoute';
 import RoleGuard from 'components/RoleGuard';
+import RouteErrorFallback from 'components/RouteErrorFallback';
 import usePermission from 'hooks/usePermission';
 
 // Smart Home Index component: opens Dashboard if allowed, or gracefully forwards to first permitted staff module
@@ -84,6 +85,7 @@ function ShopIndexRoute() {
 
 const MainRoutes = {
   path: '/',
+  errorElement: <RouteErrorFallback />,
   element: (
     <ProtectedRoute>
       <DashboardLayout />
